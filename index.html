@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <title>Capture Card Viewer</title>
+    <style>
+        :root {
+            --accent: #22d3ee;
+            --accent-strong: #06b6d4;
+            --danger: #ef4444;
+            --ok: #22c55e;
+            --warn: #f59e0b;
+            --panel: rgba(12, 16, 26, 0.94);
+            --chip: rgba(0, 0, 0, 0.62);
+            --border: rgba(255, 255, 255, 0.12);
+            --text: #e5e7eb;
+            --muted: #9ca3af;
+        }
+        * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+        body {
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            color: var(--text);
+            -webkit-font-smoothing: antialiased;
+        }
+        button, select, input { font: inherit; color: inherit; }
+        button { cursor: pointer; }
+        button:disabled { cursor: not-allowed; }
+
+        .app { position: fixed; inset: 0; background: #000; overflow: hidden; }
+        .app.idle { cursor: none; }
+
+        video {
+            position: absolute; inset: 0; width: 100%; height: 100%;
+            object-fit: contain; background: #000;
+        }
+        .app[data-fit="cover"] video { object-fit: cover; }
+        .app[data-fit="fill"] video { object-fit: fill; }
+        video.mirror { transform: scaleX(-1); }
+        .app:not([data-status="live"]) video { visibility: hidden; }
+
+        .icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2;
+                stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+
+        /* Overlays */
+        .overlay {
+            position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+            text-align: center; padding: 24px;
+        }
+        .app[data-status="idle"] #overlay-standby,
+        .app[data-status="connecting"] #overlay-loading,
+        .app[data-status="error"] #overlay-error { display: flex; }
+        #overlay-standby {
+            background-image:
+                linear-gradient(to right, #1c1c1c 1px, transparent 1px),
+                linear-gradient(to bottom, #1c1c1c 1px, transparent 1px);
+            background-size: 40px 40px;
+        }
+        .badge-box {
+            width: 112px; height: 112px; margin: 0 auto 24px; border: 4px solid #374151; border-radius: 16px;
+            display: flex; align-items: center; justify-content: center; color: #4b5563;
+        }
+        .badge-box .icon { width: 52px; height: 52px; stroke-width: 1.6; }
+        .badge-box.error { border-color: #7f1d1d; color: var(--danger); background: rgba(127, 29, 29, 0.25); }
+        .overlay h2 { margin: 0 0 8px; font-size: 26px; font-weight: 600; }
+        .overlay p { margin: 0 auto 24px; max-width: 440px; color: var(--muted); line-height: 1.5; }
+        #overlay-standby h2 { color: #6b7280; }
+        #overlay-error h2 { color: var(--danger); }
+        .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+
+        .btn {
+            display: inline-flex; align-items: center; gap: 8px; padding: 10px 22px;
+            border-radius: 999px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.08);
+            transition: background 0.15s, transform 0.15s;
+        }
+        .btn:hover { background: rgba(255, 255, 255, 0.16); }
+        .btn.primary { background: var(--accent-strong); border-color: transparent; color: #001018; font-weight: 600; }
+        .btn.primary:hover { background: var(--accent); transform: scale(1.03); }
+        .btn .icon { width: 18px; height: 18px; }
+
+        .spinner {
+            width: 64px; height: 64px; margin: 0 auto 20px; border-radius: 50%;
+            border: 4px solid var(--accent-strong); border-top-color: transparent;
+            animation: spin 0.9s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        #overlay-loading p { color: var(--accent); font-size: 18px; margin-bottom: 0; }
+
+        #signal-badge {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            padding: 12px 22px; border-radius: 12px; background: rgba(0, 0, 0, 0.75);
+            border: 1px solid var(--warn); color: var(--warn); font-weight: 600; display: none;
+            pointer-events: none;
+        }
+        .app.no-signal[data-status="live"] #signal-badge { display: block; }
+
+        #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+        #flash.fire { animation: flash 0.35s ease-out; }
+        @keyframes flash { from { opacity: 0.7; } to { opacity: 0; } }
+
+        /* HUD */
+        .hud {
+            position: absolute; top: 0; left: 0; right: 0; padding: 16px; display: none;
+            justify-content: space-between; align-items: flex-start; gap: 12px;
+            pointer-events: none; transition: opacity 0.3s;
+            background: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), transparent);
+        }
+        .app[data-status="live"] .hud { display: flex; }
+        .app.idle .hud, .app.idle .controls { opacity: 0; pointer-events: none; }
+        .hud-group { display: flex; gap: 10px; flex-wrap: wrap; }
+        .chip {
+            background: var(--chip); backdrop-filter: blur(6px); border: 1px solid var(--border);
+            border-radius: 10px; padding: 6px 12px; display: flex; flex-direction: column; gap: 2px;
+        }
+        .chip .primary-text { color: var(--accent); font-weight: 700; font-size: 14px; }
+        .chip .secondary-text { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .chip-live { flex-direction: row; align-items: center; gap: 8px; }
+        .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); animation: pulse 1.6s ease-in-out infinite; }
+        .app.no-signal .chip-live .dot { background: var(--warn); }
+        .app.no-signal .chip-live .live-label { color: var(--warn); }
+        .live-label { color: var(--ok); font-weight: 600; font-size: 13px; }
+        .chip-rec { flex-direction: row; align-items: center; gap: 8px; border-color: rgba(239, 68, 68, 0.6); background: rgba(127, 29, 29, 0.55); }
+        .chip-rec .dot { background: var(--danger); width: 11px; height: 11px; }
+        .chip-rec b { color: #fecaca; }
+        .chip-rec span { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+        @keyframes pulse { 50% { opacity: 0.35; } }
+
+        #stats {
+            position: absolute; top: 84px; left: 16px; margin: 0; padding: 10px 14px; display: none;
+            background: var(--chip); border: 1px solid var(--border); border-radius: 10px;
+            font: 12px/1.6 ui-monospace, Consolas, monospace; color: #d1d5db; pointer-events: none;
+            max-width: calc(100% - 32px); white-space: pre-wrap;
+        }
+        .app[data-status="live"].show-stats #stats { display: block; }
+
+        /* Controls */
+        .controls {
+            position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 20px 18px;
+            background: linear-gradient(to top, #000 0%, rgba(0, 0, 0, 0.85) 45%, transparent 100%);
+            display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+            transition: opacity 0.3s;
+        }
+        .app[data-status="idle"] .controls { background: linear-gradient(to top, #000 0%, transparent 100%); }
+        .group { display: flex; align-items: center; gap: 12px; }
+        .round {
+            width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+            border-radius: 50%; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.08);
+            color: #d1d5db; transition: background 0.15s, color 0.15s, transform 0.1s, border-color 0.15s;
+        }
+        .round:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); color: #fff; }
+        .round:active:not(:disabled) { transform: scale(0.94); }
+        .round:disabled { opacity: 0.35; }
+        .round.big { width: 56px; height: 56px; background: var(--accent-strong); border-color: transparent; color: #001018; }
+        .round.big:hover:not(:disabled) { background: var(--accent); color: #001018; }
+        .round.rec .icon { fill: var(--danger); stroke: var(--danger); }
+        .round.rec.active { border-color: var(--danger); background: rgba(239, 68, 68, 0.2); }
+        .round.rec.active .icon { animation: pulse 1.2s ease-in-out infinite; }
+        .round.active { border-color: var(--accent); color: var(--accent); }
+        .round:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+        .volume-group { display: flex; align-items: center; gap: 8px; }
+        #volume { width: 110px; accent-color: var(--accent); }
+        #volume.muted { opacity: 0.45; }
+        .meter-wrap { display: flex; align-items: center; gap: 8px; }
+        .meter-wrap .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+        .meter-wrap.no-audio { opacity: 0.35; }
+        #meter { width: 120px; height: 20px; display: block; }
+
+        /* Settings drawer */
+        .drawer {
+            position: absolute; top: 0; right: 0; bottom: 0; width: min(380px, 100vw);
+            background: var(--panel); backdrop-filter: blur(14px); border-left: 1px solid var(--border);
+            transform: translateX(100%); transition: transform 0.25s ease; z-index: 20;
+            display: flex; flex-direction: column;
+        }
+        .app.settings-open .drawer { transform: translateX(0); }
+        .drawer-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+        .drawer-head h3 { margin: 0; font-size: 17px; }
+        .drawer-body { flex: 1; overflow-y: auto; padding: 8px 20px 20px; }
+        .drawer fieldset { border: 0; padding: 0; margin: 18px 0 0; }
+        .drawer legend { padding: 0; margin-bottom: 10px; color: var(--accent); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+        .field { display: grid; gap: 6px; margin-bottom: 12px; }
+        .field > label, .row > span { font-size: 13px; color: var(--muted); }
+        select {
+            width: 100%; padding: 9px 10px; border-radius: 8px; background: #111827;
+            border: 1px solid #374151; color: var(--text);
+        }
+        select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+        .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; }
+        .row span { color: var(--text); font-size: 14px; }
+        input.toggle {
+            appearance: none; -webkit-appearance: none; flex: none; width: 40px; height: 22px; border-radius: 999px;
+            background: #374151; position: relative; cursor: pointer; transition: background 0.15s; margin: 0;
+        }
+        input.toggle::after {
+            content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+            background: #fff; transition: transform 0.15s;
+        }
+        input.toggle:checked { background: var(--accent-strong); }
+        input.toggle:checked::after { transform: translateX(18px); }
+        .hint { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+        .shortcuts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
+        .shortcuts dt { color: var(--text); }
+        .shortcuts dd { margin: 0; color: var(--muted); }
+        kbd {
+            display: inline-block; min-width: 24px; padding: 1px 7px; text-align: center; border-radius: 5px;
+            border: 1px solid #4b5563; background: #1f2937; font: 12px ui-monospace, Consolas, monospace;
+        }
+
+        #toast {
+            position: absolute; left: 50%; bottom: 110px; transform: translate(-50%, 12px); opacity: 0;
+            max-width: min(560px, calc(100% - 32px)); padding: 10px 18px; border-radius: 10px;
+            background: rgba(17, 24, 39, 0.96); border: 1px solid var(--border); font-size: 14px;
+            pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 30; text-align: center;
+        }
+        #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+        @media (max-width: 720px) {
+            .controls { padding: 32px 12px 12px; justify-content: center; }
+            #volume { width: 80px; }
+            .meter-wrap .label { display: none; }
+            #meter { width: 90px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+        }
+    </style>
+</head>
+<body>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></symbol>
+        <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
+        <symbol id="i-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></symbol>
+        <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
+        <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></symbol>
+        <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M23 9l-6 6M17 9l6 6"/></symbol>
+        <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+        <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></symbol>
+        <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></symbol>
+        <symbol id="i-pip" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="15" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor"/></symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></symbol>
+        <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+        <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    </svg>
+
+    <div id="app" class="app" data-status="idle" data-fit="contain">
+        <video id="video" playsinline></video>
+        <div id="flash"></div>
+
+        <section id="overlay-standby" class="overlay">
+            <div>
+                <div class="badge-box"><svg class="icon"><use href="#i-monitor"></use></svg></div>
+                <h2>No Signal</h2>
+                <p>Plug in your capture card, then connect to start video and audio. Your browser will ask for camera and microphone access.</p>
+                <div class="actions">
+                    <button id="btn-connect" class="btn primary"><svg class="icon"><use href="#i-play"></use></svg>Connect Device</button>
+                </div>
+            </div>
+        </section>
+
+        <section id="overlay-loading" class="overlay">
+            <div>
+                <div class="spinner"></div>
+                <p>Connecting to capture device...</p>
+            </div>
+        </section>
+
+        <section id="overlay-error" class="overlay" role="alert">
+            <div>
+                <div class="badge-box error"><svg class="icon"><use href="#i-alert"></use></svg></div>
+                <h2 id="error-title">Connection Failed</h2>
+                <p id="error-message"></p>
+                <div class="actions">
+                    <button id="btn-retry" class="btn primary">Retry Connection</button>
+                    <button id="btn-error-settings" class="btn"><svg class="icon"><use href="#i-sliders"></use></svg>Settings</button>
+                </div>
+            </div>
+        </section>
+
+        <div id="signal-badge">No signal from the source</div>
+
+        <header id="hud" class="hud">
+            <div class="hud-group">
+                <div class="chip">
+                    <span id="hud-source" class="primary-text">Capture device</span>
+                    <span id="hud-mode" class="secondary-text"></span>
+                </div>
+                <div class="chip chip-live">
+                    <span class="dot"></span>
+                    <span id="live-label" class="live-label">LIVE</span>
+                </div>
+            </div>
+            <div id="chip-rec" class="chip chip-rec" hidden>
+                <span class="dot"></span><b>REC</b><span id="rec-time">00:00:00</span>
+            </div>
+        </header>
+        <pre id="stats"></pre>
+
+        <footer id="controls" class="controls">
+            <div class="group">
+                <button id="btn-power" class="round big" title="Connect (Space)" aria-label="Connect"><svg class="icon"><use href="#i-play"></use></svg></button>
+                <button id="btn-record" class="round rec" title="Start recording (R)" aria-label="Start recording" disabled><svg class="icon"><use href="#i-record"></use></svg></button>
+                <button id="btn-snapshot" class="round" title="Save snapshot (S)" aria-label="Save snapshot" disabled><svg class="icon"><use href="#i-camera"></use></svg></button>
+                <div class="volume-group">
+                    <button id="btn-mute" class="round" title="Mute (M)" aria-label="Mute"><svg class="icon"><use href="#i-volume"></use></svg></button>
+                    <input id="volume" type="range" min="0" max="100" step="1" aria-label="Volume">
+                </div>
+                <div id="meter-wrap" class="meter-wrap no-audio" title="No audio track">
+                    <span class="label">Audio</span>
+                    <canvas id="meter" aria-label="Audio level meter"></canvas>
+                </div>
+            </div>
+            <div class="group">
+                <button id="btn-pip" class="round" title="Picture in picture (P)" aria-label="Picture in picture" disabled><svg class="icon"><use href="#i-pip"></use></svg></button>
+                <button id="btn-settings" class="round" title="Settings (,)" aria-label="Settings"><svg class="icon"><use href="#i-sliders"></use></svg></button>
+                <button id="btn-fullscreen" class="round" title="Fullscreen (F)" aria-label="Fullscreen"><svg class="icon"><use href="#i-maximize"></use></svg></button>
+            </div>
+        </footer>
+
+        <aside id="settings" class="drawer" aria-label="Settings" inert>
+            <div class="drawer-head">
+                <h3>Settings</h3>
+                <button id="btn-close-settings" class="round" title="Close (Esc)" aria-label="Close settings"><svg class="icon"><use href="#i-close"></use></svg></button>
+            </div>
+            <div class="drawer-body">
+                <fieldset>
+                    <legend>Video</legend>
+                    <div class="field">
+                        <label for="sel-video">Capture source</label>
+                        <select id="sel-video"></select>
+                    </div>
+                    <div class="field">
+                        <label for="sel-resolution">Resolution</label>
+                        <select id="sel-resolution">
+                            <option value="auto">Device default</option>
+                            <option value="3840x2160">3840 x 2160 (4K)</option>
+                            <option value="2560x1440">2560 x 1440 (1440p)</option>
+                            <option value="1920x1080">1920 x 1080 (1080p)</option>
+                            <option value="1280x720">1280 x 720 (720p)</option>
+                            <option value="854x480">854 x 480 (480p)</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="sel-fps">Frame rate</label>
+                        <select id="sel-fps">
+                            <option value="auto">Device default</option>
+                            <option value="24">24 fps</option>
+                            <option value="30">30 fps</option>
+                            <option value="60">60 fps</option>
+                            <option value="120">120 fps</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="sel-fit">Scaling</label>
+                        <select id="sel-fit">
+                            <option value="contain">Fit (keep aspect ratio)</option>
+                            <option value="cover">Fill (crop edges)</option>
+                            <option value="fill">Stretch</option>
+                        </select>
+                    </div>
+                    <label class="row"><span>Mirror video</span><input id="chk-mirror" class="toggle" type="checkbox"></label>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Audio</legend>
+                    <div class="field">
+                        <label for="sel-audio-in">Audio input</label>
+                        <select id="sel-audio-in"></select>
+                    </div>
+                    <div class="field" id="field-audio-out">
+                        <label for="sel-audio-out">Audio output</label>
+                        <select id="sel-audio-out"></select>
+                    </div>
+                    <label class="row"><span>Echo cancellation</span><input id="chk-echo" class="toggle" type="checkbox"></label>
+                    <label class="row"><span>Noise suppression</span><input id="chk-noise" class="toggle" type="checkbox"></label>
+                    <label class="row"><span>Auto gain control</span><input id="chk-agc" class="toggle" type="checkbox"></label>
+                    <p class="hint">Leave the three processing options off for capture cards to keep game and console audio untouched. If you pick a microphone as input, use headphones to avoid feedback.</p>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Recording</legend>
+                    <div class="field">
+                        <label for="sel-bitrate">Video bitrate</label>
+                        <select id="sel-bitrate">
+                            <option value="4">4 Mbps</option>
+                            <option value="8">8 Mbps</option>
+                            <option value="16">16 Mbps</option>
+                            <option value="25">25 Mbps</option>
+                            <option value="40">40 Mbps</option>
+                        </select>
+                    </div>
+                    <p id="hint-recording" class="hint">Recordings include video and audio, are kept in memory, and download automatically when stopped.</p>
+                    <div id="field-native-files" hidden>
+                        <button id="btn-open-folder" class="btn" type="button"><svg class="icon"><use href="#i-folder"></use></svg>Open captures folder</button>
+                        <p id="native-path" class="hint"></p>
+                    </div>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Display</legend>
+                    <label class="row"><span>Show stats overlay</span><input id="chk-stats" class="toggle" type="checkbox"></label>
+                    <button id="btn-refresh" class="btn" type="button"><svg class="icon"><use href="#i-refresh"></use></svg>Refresh devices</button>
+                    <p class="hint">Device names appear after the first successful connection. Changing source, resolution, frame rate or audio processing restarts the capture and saves any active recording.</p>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Keyboard shortcuts</legend>
+                    <dl class="shortcuts">
+                        <dt><kbd>Space</kbd></dt><dd>Connect / disconnect</dd>
+                        <dt><kbd>M</kbd></dt><dd>Mute</dd>
+                        <dt><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dt><dd>Volume</dd>
+                        <dt><kbd>F</kbd></dt><dd>Fullscreen (or double-click)</dd>
+                        <dt><kbd>R</kbd></dt><dd>Start / stop recording</dd>
+                        <dt><kbd>S</kbd></dt><dd>Save snapshot</dd>
+                        <dt><kbd>P</kbd></dt><dd>Picture in picture</dd>
+                        <dt><kbd>I</kbd></dt><dd>Stats overlay</dd>
+                        <dt><kbd>,</kbd></dt><dd>Settings</dd>
+                    </dl>
+                </fieldset>
+            </div>
+        </aside>
+
+        <div id="toast" role="status" aria-live="polite"></div>
+    </div>
+    <canvas id="snapshot-canvas" hidden></canvas>
+
+    <script>
+    (() => {
+        'use strict';
+
+        // ---------- Setup ----------
+        const el = {};
+        document.querySelectorAll('[id]').forEach((node) => {
+            el[node.id.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = node;
+        });
+        const video = el.video;
+
+        const STORAGE_KEY = 'capture-card.settings.v1';
+        const DEFAULTS = {
+            videoDeviceId: '',
+            audioDeviceId: '',
+            audioOutputId: '',
+            audioAutoPair: true,
+            resolution: '1920x1080',
+            fps: '60',
+            fit: 'contain',
+            mirror: false,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            bitrate: '8',
+            showStats: false,
+            volume: 1,
+            muted: false,
+        };
+        const MAX_RECORDING_BYTES = 2 * 1024 * 1024 * 1024;
+        const IDLE_HIDE_MS = 3000;
+        const METER_SEGMENTS = 24;
+        const SUPPORTS_SINK_ID = 'setSinkId' in HTMLMediaElement.prototype;
+
+        const settings = loadSettings();
+        const state = {
+            status: 'idle',
+            stream: null,
+            startToken: 0,
+            devices: { video: [], audioIn: [], audioOut: [] },
+            recorder: null,
+            recordStart: 0,
+            recordTimer: null,
+            recordBytes: 0,
+            recordPending: false,
+            nativeFullscreen: false,
+            meter: null,
+            meterFrame: null,
+            frameHandle: null,
+            lastFrameAt: 0,
+            measuredFps: 0,
+            statsTimer: null,
+            idleTimer: null,
+            restartTimer: null,
+            toastTimer: null,
+        };
+
+        function loadSettings() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+                return Object.assign({}, DEFAULTS, saved);
+            } catch (err) {
+                return Object.assign({}, DEFAULTS);
+            }
+        }
+        function saveSettings() {
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(settings)); } catch (err) { /* storage unavailable */ }
+        }
+
+        // ---------- Helpers ----------
+        const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+        const pad2 = (n) => String(n).padStart(2, '0');
+
+        function setIcon(button, name) {
+            button.querySelector('use').setAttribute('href', '#i-' + name);
+        }
+        function toast(message, duration = 3500) {
+            el.toast.textContent = message;
+            el.toast.classList.add('show');
+            clearTimeout(state.toastTimer);
+            state.toastTimer = setTimeout(() => el.toast.classList.remove('show'), duration);
+        }
+        function timestamp() {
+            const d = new Date();
+            return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+        }
+        function formatDuration(ms) {
+            const total = Math.floor(ms / 1000);
+            return `${pad2(Math.floor(total / 3600))}:${pad2(Math.floor((total % 3600) / 60))}:${pad2(total % 60)}`;
+        }
+        function downloadBlob(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        }
+        function errorText(err) {
+            return (err && err.message) || String(err);
+        }
+        function nativeApp() {
+            return (window.go && window.go.main && window.go.main.App) || null;
+        }
+        function blobToBase64(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+                reader.onerror = () => reject(reader.error);
+                reader.readAsDataURL(blob);
+            });
+        }
+        function describeError(err) {
+            switch (err && err.name) {
+                case 'NotAllowedError':
+                case 'SecurityError':
+                    return { title: 'Permission denied', message: 'Allow camera and microphone access using the icon in the browser address bar, then retry.' };
+                case 'NotFoundError':
+                case 'DevicesNotFoundError':
+                    return { title: 'No capture device found', message: 'Connect the capture card and check that the operating system detects it.' };
+                case 'NotReadableError':
+                case 'AbortError':
+                case 'TrackStartError':
+                    return { title: 'Device unavailable', message: 'The device is in use by another application or failed to start. Close other apps using it, then retry.' };
+                case 'OverconstrainedError':
+                    return { title: 'Settings not supported', message: 'The device cannot satisfy the selected source, resolution or frame rate. Adjust them in Settings.' };
+                default:
+                    return { title: 'Connection failed', message: (err && err.message) || 'An unknown error occurred.' };
+            }
+        }
+
+        // ---------- Status and UI chrome ----------
+        function setStatus(status) {
+            state.status = status;
+            el.app.dataset.status = status;
+            const live = status === 'live';
+            const active = live || status === 'connecting';
+            el.btnRecord.disabled = !live;
+            el.btnSnapshot.disabled = !live;
+            el.btnPip.disabled = !live || !(document.pictureInPictureEnabled && video.requestPictureInPicture);
+            setIcon(el.btnPower, active ? 'stop' : 'play');
+            el.btnPower.title = active ? 'Disconnect (Space)' : 'Connect (Space)';
+            el.btnPower.setAttribute('aria-label', active ? 'Disconnect' : 'Connect');
+            wake();
+        }
+
+        function wake() {
+            el.app.classList.remove('idle');
+            clearTimeout(state.idleTimer);
+            if (state.status !== 'live') return;
+            state.idleTimer = setTimeout(() => {
+                const busy = el.controls.matches(':hover') || el.app.classList.contains('settings-open');
+                if (busy) { wake(); return; }
+                el.app.classList.add('idle');
+            }, IDLE_HIDE_MS);
+        }
+
+        function showError(info) {
+            teardown();
+            el.errorTitle.textContent = info.title;
+            el.errorMessage.textContent = info.message;
+            setStatus('error');
+        }
+
+        // ---------- Devices ----------
+        async function refreshDevices() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+            let list;
+            try {
+                list = await navigator.mediaDevices.enumerateDevices();
+            } catch (err) {
+                console.error('Failed to enumerate devices:', err);
+                return;
+            }
+            const usable = (kind) => list.filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'communications');
+            state.devices = { video: usable('videoinput'), audioIn: usable('audioinput'), audioOut: usable('audiooutput') };
+            renderDeviceOptions();
+        }
+
+        function fillSelect(select, items, current, leading, fallbackLabel) {
+            select.textContent = '';
+            leading.forEach(([value, label]) => select.add(new Option(label, value)));
+            items.forEach((device, index) => select.add(new Option(device.label || `${fallbackLabel} ${index + 1}`, device.deviceId)));
+            const exists = Array.from(select.options).some((option) => option.value === current);
+            select.value = exists ? current : select.options[0].value;
+        }
+
+        function renderDeviceOptions() {
+            fillSelect(el.selVideo, state.devices.video, settings.videoDeviceId, [['', 'System default']], 'Video input');
+            fillSelect(el.selAudioIn, state.devices.audioIn, settings.audioDeviceId, [['', 'System default'], ['none', 'None (video only)']], 'Audio input');
+            fillSelect(el.selAudioOut, state.devices.audioOut, settings.audioOutputId, [['', 'System default']], 'Audio output');
+        }
+
+        // ---------- Capture ----------
+        function buildConstraints({ useDevices, withAudio }) {
+            const videoConstraints = {};
+            if (useDevices && settings.videoDeviceId) videoConstraints.deviceId = { exact: settings.videoDeviceId };
+            if (settings.resolution !== 'auto') {
+                const [width, height] = settings.resolution.split('x').map(Number);
+                videoConstraints.width = { ideal: width };
+                videoConstraints.height = { ideal: height };
+            }
+            if (settings.fps !== 'auto') videoConstraints.frameRate = { ideal: Number(settings.fps) };
+
+            let audioConstraints = false;
+            if (withAudio && settings.audioDeviceId !== 'none') {
+                audioConstraints = {
+                    echoCancellation: settings.echoCancellation,
+                    noiseSuppression: settings.noiseSuppression,
+                    autoGainControl: settings.autoGainControl,
+                    channelCount: { ideal: 2 },
+                };
+                if (useDevices && settings.audioDeviceId) audioConstraints.deviceId = { exact: settings.audioDeviceId };
+            }
+            return { video: videoConstraints, audio: audioConstraints };
+        }
+
+        async function acquireStream() {
+            const wantsAudio = settings.audioDeviceId !== 'none';
+            const hasSavedDevice = Boolean(settings.videoDeviceId || (wantsAudio && settings.audioDeviceId));
+            const attempts = [{ useDevices: true, withAudio: wantsAudio, notice: '' }];
+            if (hasSavedDevice) {
+                attempts.push({ useDevices: false, withAudio: wantsAudio, notice: 'Saved device not available, using system defaults.' });
+            }
+            if (wantsAudio) {
+                attempts.push({ useDevices: false, withAudio: false, notice: 'No usable audio input, continuing with video only.' });
+            }
+            let lastError;
+            for (const attempt of attempts) {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia(buildConstraints(attempt));
+                    if (attempt.notice) toast(attempt.notice, 5000);
+                    return stream;
+                } catch (err) {
+                    lastError = err;
+                    if (err.name === 'NotAllowedError' || err.name === 'SecurityError') throw err;
+                }
+            }
+            throw lastError;
+        }
+
+        async function startCapture() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showError({
+                    title: 'Capture not available',
+                    message: window.isSecureContext
+                        ? 'This browser does not support media capture.'
+                        : 'Media capture needs a secure context. Open this page over https:// or http://localhost.',
+                });
+                return;
+            }
+            const token = ++state.startToken;
+            teardown();
+            setStatus('connecting');
+
+            let stream;
+            try {
+                stream = await acquireStream();
+            } catch (err) {
+                if (token !== state.startToken) return;
+                console.error('Capture error:', err);
+                showError(describeError(err));
+                return;
+            }
+            if (token !== state.startToken) {
+                stream.getTracks().forEach((track) => track.stop());
+                return;
+            }
+
+            state.stream = stream;
+            bindTrackEvents(stream);
+            applyVolumeToVideo();
+            video.srcObject = stream;
+            try {
+                await applyAudioOutput();
+                await playVideo();
+            } catch (err) {
+                if (token !== state.startToken) return;
+                console.error('Playback error:', err);
+                showError(describeError(err));
+                return;
+            }
+            if (token !== state.startToken) return;
+
+            setupMeter(stream);
+            startFrameCounter();
+            startStatsTimer();
+            setStatus('live');
+            updateInfo();
+            refreshDevices().then(() => autoPairAudio(token));
+        }
+
+        const GENERIC_LABEL_WORDS = new Set([
+            'video', 'audio', 'digital', 'interface', 'usb', 'camera', 'cam', 'microphone', 'microphones', 'mic',
+            'array', 'input', 'capture', 'device', 'line', 'default', 'stereo', 'mono', 'webcam', 'card', 'virtual',
+            'smart', 'sound', 'technology', 'and', 'for', 'the', 'with', 'uvc',
+        ]);
+        function labelTokens(label) {
+            return new Set(
+                String(label || '').toLowerCase().split(/[^a-z0-9.]+/)
+                    .filter((word) => word.length >= 2 && !GENERIC_LABEL_WORDS.has(word))
+            );
+        }
+
+        // Capture cards usually expose video and audio as two devices that share a group id,
+        // or at least share a brand/model name in their labels.
+        function findAudioPartner(videoDevice) {
+            if (!videoDevice) return null;
+            const inputs = state.devices.audioIn.filter((d) => d.deviceId !== 'default');
+            if (videoDevice.groupId) {
+                const byGroup = inputs.find((d) => d.groupId === videoDevice.groupId);
+                if (byGroup) return byGroup;
+            }
+            const wanted = labelTokens(videoDevice.label);
+            let best = null;
+            let bestScore = 0;
+            inputs.forEach((device) => {
+                let score = 0;
+                labelTokens(device.label).forEach((word) => { if (wanted.has(word)) score++; });
+                if (score > bestScore) { best = device; bestScore = score; }
+            });
+            return best;
+        }
+
+        function autoPairAudio(token) {
+            if (token !== state.startToken || state.status !== 'live') return;
+            if (!settings.audioAutoPair || settings.audioDeviceId !== '' || !state.stream) return;
+            const videoTrack = state.stream.getVideoTracks()[0];
+            const activeId = videoTrack && videoTrack.getSettings().deviceId;
+            const partner = findAudioPartner(state.devices.video.find((d) => d.deviceId === activeId));
+            if (!partner) return;
+            const audioTrack = state.stream.getAudioTracks()[0];
+            const currentId = audioTrack && audioTrack.getSettings().deviceId;
+            settings.audioDeviceId = partner.deviceId;
+            saveSettings();
+            renderDeviceOptions();
+            if (currentId === partner.deviceId) return;
+            toast(`Using ${partner.label || 'matching audio device'} for audio.`, 4000);
+            startCapture();
+        }
+
+        async function playVideo() {
+            try {
+                await video.play();
+            } catch (err) {
+                if (err.name !== 'NotAllowedError') throw err;
+                video.muted = true;
+                syncVolumeUI();
+                await video.play();
+                toast('The browser blocked audio autoplay. Click the speaker button to unmute.', 6000);
+            }
+        }
+
+        function bindTrackEvents(stream) {
+            const videoTrack = stream.getVideoTracks()[0];
+            if (videoTrack) {
+                videoTrack.onended = () => {
+                    showError({ title: 'Device disconnected', message: 'The capture device was unplugged or stopped responding. Reconnect it and retry.' });
+                };
+                videoTrack.onmute = () => el.app.classList.add('no-signal');
+                videoTrack.onunmute = () => el.app.classList.remove('no-signal');
+                el.app.classList.toggle('no-signal', videoTrack.muted);
+            }
+            const audioTrack = stream.getAudioTracks()[0];
+            if (audioTrack) {
+                audioTrack.onended = () => toast('Audio device disconnected.', 5000);
+            }
+        }
+
+        function teardown() {
+            stopRecording();
+            stopMeter();
+            stopFrameCounter();
+            stopStatsTimer();
+            if (state.stream) {
+                state.stream.getTracks().forEach((track) => {
+                    track.onended = null;
+                    track.onmute = null;
+                    track.onunmute = null;
+                    track.stop();
+                });
+                state.stream = null;
+            }
+            video.srcObject = null;
+            el.app.classList.remove('no-signal');
+        }
+
+        function stopCapture() {
+            state.startToken++;
+            teardown();
+            setStatus('idle');
+        }
+
+        function togglePower() {
+            if (state.status === 'live' || state.status === 'connecting') stopCapture();
+            else startCapture();
+        }
+
+        function restartIfActive() {
+            if (state.status !== 'live' && state.status !== 'connecting') return;
+            clearTimeout(state.restartTimer);
+            state.restartTimer = setTimeout(startCapture, 250);
+        }
+
+        // ---------- Audio output and volume ----------
+        async function applyAudioOutput() {
+            if (!SUPPORTS_SINK_ID) return;
+            try {
+                await video.setSinkId(settings.audioOutputId || '');
+            } catch (err) {
+                console.error('setSinkId failed:', err);
+                toast('Could not use that audio output: ' + err.message, 5000);
+                settings.audioOutputId = '';
+                saveSettings();
+                el.selAudioOut.value = '';
+            }
+        }
+
+        function applyVolumeToVideo() {
+            video.volume = settings.volume;
+            video.muted = settings.muted;
+            syncVolumeUI();
+        }
+        function syncVolumeUI() {
+            const silent = video.muted || video.volume === 0;
+            el.volume.value = Math.round(settings.volume * 100);
+            el.volume.classList.toggle('muted', silent);
+            setIcon(el.btnMute, silent ? 'volume-x' : 'volume');
+            el.btnMute.title = silent ? 'Unmute (M)' : 'Mute (M)';
+            el.btnMute.setAttribute('aria-label', silent ? 'Unmute' : 'Mute');
+        }
+        function setVolume(value) {
+            settings.volume = clamp(value, 0, 1);
+            if (settings.volume > 0) settings.muted = false;
+            saveSettings();
+            applyVolumeToVideo();
+        }
+        function toggleMute() {
+            const next = !video.muted;
+            settings.muted = next;
+            if (!next && settings.volume === 0) settings.volume = 0.5;
+            saveSettings();
+            applyVolumeToVideo();
+        }
+        function nudgeVolume(delta) {
+            setVolume(Math.round((settings.volume + delta) * 100) / 100);
+            toast(`Volume ${Math.round(settings.volume * 100)}%`, 900);
+        }
+
+        // ---------- Audio level meter ----------
+        function setupMeter(stream) {
+            stopMeter();
+            const track = stream.getAudioTracks()[0];
+            el.meterWrap.classList.toggle('no-audio', !track);
+            el.meterWrap.title = track ? (track.label || 'Audio level') : 'No audio track';
+            if (!track) return;
+
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) return;
+            const context = new AudioContextClass();
+            if (context.state === 'suspended') context.resume().catch(() => {});
+
+            const source = context.createMediaStreamSource(new MediaStream([track]));
+            const splitter = context.createChannelSplitter(2);
+            const analysers = [context.createAnalyser(), context.createAnalyser()];
+            analysers.forEach((analyser) => { analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0; });
+            const mono = (track.getSettings().channelCount || 2) < 2;
+            source.connect(splitter);
+            splitter.connect(analysers[0], 0);
+            splitter.connect(analysers[1], mono ? 0 : 1);
+
+            state.meter = {
+                context,
+                source,
+                splitter,
+                analysers,
+                buffers: analysers.map((analyser) => new Float32Array(analyser.fftSize)),
+                levels: [0, 0],
+                peaks: [0, 0],
+                peakAt: [0, 0],
+                lastTime: performance.now(),
+                startedAt: performance.now(),
+                label: track.label || 'audio input',
+                heard: false,
+                warned: false,
+            };
+            state.meterFrame = requestAnimationFrame(meterLoop);
+        }
+
+        function stopMeter() {
+            cancelAnimationFrame(state.meterFrame);
+            state.meterFrame = null;
+            const meter = state.meter;
+            state.meter = null;
+            if (meter) {
+                try { meter.source.disconnect(); } catch (err) { /* already disconnected */ }
+                meter.context.close().catch(() => {});
+            }
+            el.meterWrap.classList.add('no-audio');
+            el.meterWrap.title = 'No audio track';
+            drawMeter([0, 0], [0, 0]);
+        }
+
+        function toMeterLevel(peak) {
+            const db = 20 * Math.log10(Math.max(peak, 1e-5));
+            return clamp((db + 60) / 60, 0, 1);
+        }
+
+        function meterLoop(now) {
+            const meter = state.meter;
+            if (!meter) return;
+            const elapsed = now - meter.lastTime;
+            meter.lastTime = now;
+            for (let ch = 0; ch < 2; ch++) {
+                const buffer = meter.buffers[ch];
+                meter.analysers[ch].getFloatTimeDomainData(buffer);
+                let peak = 0;
+                for (let i = 0; i < buffer.length; i++) {
+                    const amplitude = Math.abs(buffer[i]);
+                    if (amplitude > peak) peak = amplitude;
+                }
+                const level = toMeterLevel(peak);
+                if (peak > 0.0005) meter.heard = true;
+                meter.levels[ch] = Math.max(level, meter.levels[ch] - elapsed * 0.0015);
+                if (level >= meter.peaks[ch]) {
+                    meter.peaks[ch] = level;
+                    meter.peakAt[ch] = now;
+                } else if (now - meter.peakAt[ch] > 800) {
+                    meter.peaks[ch] = Math.max(level, meter.peaks[ch] - elapsed * 0.001);
+                }
+            }
+            drawMeter(meter.levels, meter.peaks);
+            if (!meter.heard && !meter.warned && now - meter.startedAt > 5000) {
+                meter.warned = true;
+                toast(`No sound detected from "${meter.label}". Check the audio input in Settings and that the console is sending PCM audio over HDMI.`, 10000);
+            }
+            state.meterFrame = requestAnimationFrame(meterLoop);
+        }
+
+        function sizeMeterCanvas() {
+            const ratio = window.devicePixelRatio || 1;
+            const rect = el.meter.getBoundingClientRect();
+            const width = Math.max(1, Math.round(rect.width * ratio));
+            const height = Math.max(1, Math.round(rect.height * ratio));
+            if (el.meter.width !== width || el.meter.height !== height) {
+                el.meter.width = width;
+                el.meter.height = height;
+            }
+        }
+
+        function drawMeter(levels, peaks) {
+            sizeMeterCanvas();
+            const g = el.meter.getContext('2d');
+            const width = el.meter.width;
+            const height = el.meter.height;
+            const ratio = window.devicePixelRatio || 1;
+            const gap = 2 * ratio;
+            const barHeight = Math.floor((height - gap) / 2);
+            const unit = width / METER_SEGMENTS;
+            const colorFor = (index) => {
+                const position = index / METER_SEGMENTS;
+                return position < 0.7 ? '#22c55e' : position < 0.9 ? '#eab308' : '#ef4444';
+            };
+            g.clearRect(0, 0, width, height);
+            for (let ch = 0; ch < 2; ch++) {
+                const top = ch * (barHeight + gap);
+                const lit = Math.round(levels[ch] * METER_SEGMENTS);
+                const peakIndex = Math.round(peaks[ch] * METER_SEGMENTS) - 1;
+                for (let i = 0; i < METER_SEGMENTS; i++) {
+                    g.fillStyle = i < lit || i === peakIndex ? colorFor(i) : 'rgba(255, 255, 255, 0.09)';
+                    g.fillRect(i * unit, top, unit - ratio, barHeight);
+                }
+            }
+        }
+
+        // ---------- Stats ----------
+        function startFrameCounter() {
+            stopFrameCounter();
+            if (!('requestVideoFrameCallback' in video)) return;
+            let frames = 0;
+            let windowStart = performance.now();
+            const tick = (now) => {
+                frames++;
+                state.lastFrameAt = now;
+                const elapsed = now - windowStart;
+                if (elapsed >= 1000) {
+                    state.measuredFps = (frames * 1000) / elapsed;
+                    frames = 0;
+                    windowStart = now;
+                }
+                state.frameHandle = video.requestVideoFrameCallback(tick);
+            };
+            state.frameHandle = video.requestVideoFrameCallback(tick);
+        }
+        function stopFrameCounter() {
+            if (state.frameHandle != null && 'cancelVideoFrameCallback' in video) {
+                video.cancelVideoFrameCallback(state.frameHandle);
+            }
+            state.frameHandle = null;
+            state.measuredFps = 0;
+        }
+        function startStatsTimer() {
+            stopStatsTimer();
+            state.statsTimer = setInterval(updateInfo, 1000);
+        }
+        function stopStatsTimer() {
+            clearInterval(state.statsTimer);
+            state.statsTimer = null;
+        }
+
+        function updateInfo() {
+            const videoTrack = state.stream && state.stream.getVideoTracks()[0];
+            if (!videoTrack) return;
+            const videoSettings = videoTrack.getSettings();
+            const width = video.videoWidth || videoSettings.width || '?';
+            const height = video.videoHeight || videoSettings.height || '?';
+            const stale = state.lastFrameAt && performance.now() - state.lastFrameAt > 2000;
+            const measured = stale ? 0 : state.measuredFps;
+            const fpsText = measured ? measured.toFixed(measured >= 100 ? 0 : 1) : (videoSettings.frameRate ? Math.round(videoSettings.frameRate) : '?');
+
+            const audioTrack = state.stream.getAudioTracks()[0];
+            const audioText = audioTrack ? `Audio: ${audioTrack.label || 'input'}` : 'No audio';
+
+            el.hudSource.textContent = videoTrack.label || 'Capture device';
+            el.hudMode.textContent = `${width}\u00d7${height} @ ${fpsText} fps \u00b7 ${audioText}`;
+
+            if (!settings.showStats) return;
+            const quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+            const lines = [
+                `Video    ${width}\u00d7${height} @ ${fpsText} fps (device reports ${videoSettings.frameRate ? videoSettings.frameRate.toFixed(1) : '?'})`,
+            ];
+            if (quality) lines.push(`Frames   ${quality.totalVideoFrames} total, ${quality.droppedVideoFrames} dropped`);
+            if (audioTrack) {
+                const audioSettings = audioTrack.getSettings();
+                lines.push(`Audio    ${audioSettings.sampleRate || '?'} Hz, ${audioSettings.channelCount || '?'} ch, ${audioTrack.label || 'input'}`);
+                lines.push(`Output   ${SUPPORTS_SINK_ID ? (video.sinkId || 'system default') : 'system default'}`);
+            } else {
+                lines.push('Audio    none');
+            }
+            if (state.recorder) lines.push(`Record   ${(state.recordBytes / 1048576).toFixed(1)} MB, ${state.recorder.mimeType || 'default'}`);
+            el.stats.textContent = lines.join('\n');
+        }
+
+        // ---------- Recording ----------
+        function pickMimeType() {
+            if (!window.MediaRecorder) return '';
+            const candidates = [
+                'video/webm;codecs=vp9,opus',
+                'video/webm;codecs=vp8,opus',
+                'video/webm;codecs=h264,opus',
+                'video/webm',
+                'video/mp4',
+            ];
+            return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+        }
+
+        // A sink receives recorded chunks. In the desktop app they stream to a file on disk;
+        // in a plain browser they are buffered in memory and downloaded when recording stops.
+        function createMemorySink(filename, mimeType) {
+            const chunks = [];
+            return {
+                limit: MAX_RECORDING_BYTES,
+                write(blob) { chunks.push(blob); },
+                async discard() { chunks.length = 0; },
+                async close() {
+                    if (!chunks.length) return '';
+                    downloadBlob(new Blob(chunks, { type: mimeType || 'video/webm' }), filename);
+                    return 'Recording saved to your downloads.';
+                },
+            };
+        }
+
+        async function createNativeSink(app, filename) {
+            const handle = await app.BeginRecording(filename);
+            let queue = Promise.resolve();
+            let failure = null;
+            const sink = {
+                limit: Infinity,
+                onFailure: null,
+                write(blob) {
+                    queue = queue
+                        .then(async () => { await app.WriteChunk(handle.id, await blobToBase64(blob)); })
+                        .catch((err) => {
+                            if (failure) return;
+                            failure = err;
+                            if (sink.onFailure) sink.onFailure(err);
+                        });
+                },
+                async discard() {
+                    await queue;
+                    await app.AbortRecording(handle.id);
+                },
+                async close() {
+                    await queue;
+                    const path = await app.EndRecording(handle.id);
+                    if (failure) throw failure;
+                    return `Recording saved to ${path}`;
+                },
+            };
+            return sink;
+        }
+
+        async function openRecordingSink(filename, mimeType) {
+            const app = nativeApp();
+            return app ? createNativeSink(app, filename) : createMemorySink(filename, mimeType);
+        }
+
+        async function startRecording() {
+            if (!state.stream || state.recorder || state.recordPending) return;
+            if (!window.MediaRecorder) {
+                toast('Recording is not supported in this browser.');
+                return;
+            }
+            const stream = state.stream;
+            const options = {
+                videoBitsPerSecond: Number(settings.bitrate) * 1000000,
+                audioBitsPerSecond: 192000,
+            };
+            const mimeType = pickMimeType();
+            if (mimeType) options.mimeType = mimeType;
+
+            let recorder;
+            try {
+                recorder = new MediaRecorder(stream, options);
+            } catch (err) {
+                console.error('Recorder error:', err);
+                toast('Cannot start recording: ' + errorText(err), 5000);
+                return;
+            }
+
+            const extension = (recorder.mimeType || mimeType).includes('mp4') ? 'mp4' : 'webm';
+            let sink;
+            state.recordPending = true;
+            try {
+                sink = await openRecordingSink(`capture-${timestamp()}.${extension}`, recorder.mimeType || mimeType);
+            } catch (err) {
+                console.error('Recording file error:', err);
+                toast('Cannot create the recording file: ' + errorText(err), 6000);
+                return;
+            } finally {
+                state.recordPending = false;
+            }
+            if (state.stream !== stream) {
+                sink.discard().catch(() => {});
+                return;
+            }
+
+            state.recordBytes = 0;
+            sink.onFailure = (err) => {
+                console.error('Recording write error:', err);
+                toast('Recording stopped, writing to disk failed: ' + errorText(err), 8000);
+                if (state.recorder === recorder) stopRecording();
+            };
+            recorder.ondataavailable = (event) => {
+                if (!event.data || !event.data.size) return;
+                state.recordBytes += event.data.size;
+                sink.write(event.data);
+                if (state.recordBytes > sink.limit && state.recorder === recorder) {
+                    toast('Recording reached the 2 GB memory limit and was saved.', 6000);
+                    stopRecording();
+                }
+            };
+            recorder.onerror = (event) => {
+                console.error('Recorder error:', event.error || event);
+                toast('Recording error: ' + ((event.error && event.error.message) || 'unknown'), 5000);
+                if (state.recorder === recorder) stopRecording();
+            };
+            recorder.onstop = () => {
+                sink.close()
+                    .then((message) => { if (message) toast(message, 6000); })
+                    .catch((err) => toast('Could not save the recording: ' + errorText(err), 8000));
+            };
+
+            recorder.start(1000);
+            state.recorder = recorder;
+            state.recordStart = performance.now();
+            el.recTime.textContent = formatDuration(0);
+            el.chipRec.hidden = false;
+            state.recordTimer = setInterval(() => {
+                el.recTime.textContent = formatDuration(performance.now() - state.recordStart);
+            }, 250);
+            syncRecordUI();
+        }
+
+        function stopRecording() {
+            const recorder = state.recorder;
+            if (!recorder) return;
+            state.recorder = null;
+            clearInterval(state.recordTimer);
+            state.recordTimer = null;
+            el.chipRec.hidden = true;
+            if (recorder.state !== 'inactive') recorder.stop();
+            syncRecordUI();
+        }
+
+        function toggleRecording() {
+            if (state.recorder) stopRecording();
+            else startRecording();
+        }
+
+        function syncRecordUI() {
+            const recording = Boolean(state.recorder);
+            el.btnRecord.classList.toggle('active', recording);
+            el.btnRecord.title = recording ? 'Stop recording (R)' : 'Start recording (R)';
+            el.btnRecord.setAttribute('aria-label', recording ? 'Stop recording' : 'Start recording');
+        }
+
+        // ---------- Snapshot, fullscreen, PiP ----------
+        function takeSnapshot() {
+            if (state.status !== 'live' || !video.videoWidth) return;
+            const canvas = el.snapshotCanvas;
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(async (blob) => {
+                if (!blob) { toast('Could not create snapshot.'); return; }
+                const filename = `capture-${timestamp()}.png`;
+                const app = nativeApp();
+                try {
+                    if (app) {
+                        const path = await app.SaveSnapshot(filename, await blobToBase64(blob));
+                        toast(`Snapshot saved to ${path}`, 4000);
+                    } else {
+                        downloadBlob(blob, filename);
+                        toast('Snapshot saved to your downloads.', 2000);
+                    }
+                } catch (err) {
+                    console.error('Snapshot error:', err);
+                    toast('Could not save snapshot: ' + errorText(err), 5000);
+                }
+            }, 'image/png');
+            el.flash.classList.remove('fire');
+            void el.flash.offsetWidth;
+            el.flash.classList.add('fire');
+        }
+
+        async function toggleFullscreen() {
+            const app = nativeApp();
+            if (app) {
+                try {
+                    state.nativeFullscreen = await app.ToggleFullscreen();
+                    syncFullscreenUI();
+                } catch (err) {
+                    toast('Fullscreen failed: ' + errorText(err), 4000);
+                }
+                return;
+            }
+            const current = document.fullscreenElement || document.webkitFullscreenElement;
+            if (current) {
+                (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+            } else {
+                const request = el.app.requestFullscreen || el.app.webkitRequestFullscreen;
+                if (request) request.call(el.app);
+            }
+        }
+        function syncFullscreenUI() {
+            const active = state.nativeFullscreen || Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+            setIcon(el.btnFullscreen, active ? 'minimize' : 'maximize');
+            el.btnFullscreen.title = active ? 'Exit fullscreen (F)' : 'Fullscreen (F)';
+        }
+
+        async function togglePip() {
+            if (state.status !== 'live') return;
+            try {
+                if (document.pictureInPictureElement) await document.exitPictureInPicture();
+                else await video.requestPictureInPicture();
+            } catch (err) {
+                toast('Picture in picture is unavailable: ' + err.message, 4000);
+            }
+        }
+
+        // ---------- Settings panel ----------
+        function setSettingsOpen(open) {
+            el.app.classList.toggle('settings-open', open);
+            el.settings.inert = !open;
+            if (open) {
+                syncNativeUI();
+                el.btnCloseSettings.focus();
+                refreshDevices();
+            }
+            wake();
+        }
+
+        function syncNativeUI() {
+            const app = nativeApp();
+            el.fieldNativeFiles.hidden = !app;
+            el.hintRecording.textContent = app
+                ? 'Recordings and snapshots are written straight to disk in the captures folder, so recording length is not limited by memory.'
+                : 'Recordings include video and audio, are kept in memory, and download automatically when stopped.';
+            if (app) {
+                app.OutputDir().then((dir) => { el.nativePath.textContent = dir; }).catch(() => {});
+            }
+        }
+        function toggleSettings() {
+            setSettingsOpen(!el.app.classList.contains('settings-open'));
+        }
+
+        function applyDisplaySettings() {
+            el.app.dataset.fit = settings.fit;
+            video.classList.toggle('mirror', settings.mirror);
+            el.app.classList.toggle('show-stats', settings.showStats);
+        }
+
+        function applySettingsToUI() {
+            el.selResolution.value = settings.resolution;
+            el.selFps.value = settings.fps;
+            el.selFit.value = settings.fit;
+            el.selBitrate.value = settings.bitrate;
+            el.chkMirror.checked = settings.mirror;
+            el.chkEcho.checked = settings.echoCancellation;
+            el.chkNoise.checked = settings.noiseSuppression;
+            el.chkAgc.checked = settings.autoGainControl;
+            el.chkStats.checked = settings.showStats;
+            el.fieldAudioOut.hidden = !SUPPORTS_SINK_ID;
+            renderDeviceOptions();
+            applyDisplaySettings();
+            applyVolumeToVideo();
+        }
+
+        function bindSetting(control, key, { restart = false, read = (c) => c.value, after } = {}) {
+            control.addEventListener('change', () => {
+                settings[key] = read(control);
+                saveSettings();
+                if (after) after();
+                if (restart) restartIfActive();
+            });
+        }
+
+        function bindControls() {
+            el.btnConnect.addEventListener('click', startCapture);
+            el.btnRetry.addEventListener('click', startCapture);
+            el.btnErrorSettings.addEventListener('click', () => setSettingsOpen(true));
+            el.btnPower.addEventListener('click', togglePower);
+            el.btnRecord.addEventListener('click', toggleRecording);
+            el.btnSnapshot.addEventListener('click', takeSnapshot);
+            el.btnMute.addEventListener('click', toggleMute);
+            el.volume.addEventListener('input', () => setVolume(Number(el.volume.value) / 100));
+            el.btnPip.addEventListener('click', togglePip);
+            el.btnSettings.addEventListener('click', toggleSettings);
+            el.btnCloseSettings.addEventListener('click', () => setSettingsOpen(false));
+            el.btnFullscreen.addEventListener('click', toggleFullscreen);
+            el.btnRefresh.addEventListener('click', () => { refreshDevices(); toast('Device list refreshed.', 1500); });
+            el.btnOpenFolder.addEventListener('click', () => {
+                const app = nativeApp();
+                if (app) app.OpenOutputDir().catch((err) => toast('Could not open the folder: ' + errorText(err), 4000));
+            });
+            video.addEventListener('dblclick', toggleFullscreen);
+
+            el.selVideo.addEventListener('change', () => {
+                settings.videoDeviceId = el.selVideo.value;
+                const chosen = state.devices.video.find((d) => d.deviceId === settings.videoDeviceId);
+                const partner = findAudioPartner(chosen);
+                if (partner) {
+                    settings.audioDeviceId = partner.deviceId;
+                    el.selAudioIn.value = partner.deviceId;
+                    toast(`Audio input set to ${partner.label || 'matching device'}.`, 3000);
+                }
+                saveSettings();
+                restartIfActive();
+            });
+            bindSetting(el.selAudioIn, 'audioDeviceId', { restart: true, after: () => { settings.audioAutoPair = false; saveSettings(); } });
+            bindSetting(el.selAudioOut, 'audioOutputId', { after: applyAudioOutput });
+            bindSetting(el.selResolution, 'resolution', { restart: true });
+            bindSetting(el.selFps, 'fps', { restart: true });
+            bindSetting(el.selFit, 'fit', { after: applyDisplaySettings });
+            bindSetting(el.selBitrate, 'bitrate');
+            bindSetting(el.chkMirror, 'mirror', { read: (c) => c.checked, after: applyDisplaySettings });
+            bindSetting(el.chkEcho, 'echoCancellation', { read: (c) => c.checked, restart: true });
+            bindSetting(el.chkNoise, 'noiseSuppression', { read: (c) => c.checked, restart: true });
+            bindSetting(el.chkAgc, 'autoGainControl', { read: (c) => c.checked, restart: true });
+            bindSetting(el.chkStats, 'showStats', { read: (c) => c.checked, after: () => { applyDisplaySettings(); updateInfo(); } });
+        }
+
+        // ---------- Global events ----------
+        function onKeyDown(event) {
+            wake();
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            const target = event.target;
+            const tag = target.tagName;
+            if (tag === 'SELECT') return;
+            const isRange = tag === 'INPUT' && target.type === 'range';
+            if (isRange && event.key.startsWith('Arrow')) return;
+            if ((event.key === ' ' || event.key === 'Enter') && (tag === 'BUTTON' || tag === 'INPUT')) return;
+
+            const handlers = {
+                ' ': togglePower,
+                k: togglePower,
+                m: toggleMute,
+                f: toggleFullscreen,
+                r: () => { if (state.status === 'live') toggleRecording(); },
+                s: takeSnapshot,
+                p: togglePip,
+                i: () => { el.chkStats.checked = !settings.showStats; el.chkStats.dispatchEvent(new Event('change')); },
+                ',': toggleSettings,
+                ArrowUp: () => nudgeVolume(0.05),
+                ArrowDown: () => nudgeVolume(-0.05),
+                Escape: () => {
+                    if (el.app.classList.contains('settings-open')) setSettingsOpen(false);
+                    else if (state.nativeFullscreen) toggleFullscreen();
+                },
+            };
+            const handler = handlers[event.key.length === 1 ? event.key.toLowerCase() : event.key];
+            if (!handler) return;
+            event.preventDefault();
+            handler();
+        }
+
+        function bindGlobalEvents() {
+            ['mousemove', 'pointerdown', 'touchstart'].forEach((name) => el.app.addEventListener(name, wake, { passive: true }));
+            document.addEventListener('keydown', onKeyDown);
+            document.addEventListener('fullscreenchange', syncFullscreenUI);
+            document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
+            document.addEventListener('pointerdown', () => {
+                if (state.meter && state.meter.context.state === 'suspended') state.meter.context.resume().catch(() => {});
+            });
+            if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+                navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
+            }
+            window.addEventListener('resize', () => { if (!state.meter) drawMeter([0, 0], [0, 0]); });
+            window.addEventListener('beforeunload', (event) => {
+                if (state.recorder) {
+                    event.preventDefault();
+                    event.returnValue = '';
+                }
+            });
+            window.addEventListener('pagehide', teardown);
+        }
+
+        // ---------- Init ----------
+        bindControls();
+        bindGlobalEvents();
+        applySettingsToUI();
+        setStatus('idle');
+        syncFullscreenUI();
+        drawMeter([0, 0], [0, 0]);
+        refreshDevices();
+    })();
+    </script>
+</body>
+</html>
